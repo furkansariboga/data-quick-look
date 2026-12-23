@@ -1,0 +1,4 @@
+build/
+dist/
+core/target/
+.DS_Store

@@ -1,0 +1,27 @@
+[package]
+name = "data-core"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+description = "Reads SQLite, Parquet and HDF5 files for Data Quick Look"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+bytes = "1"
+hdf5-reader = { version = "0.13.1", default-features = false, features = ["lz4"] }
+parquet = { version = "60.2", default-features = false, features = ["snap", "brotli", "flate2-zlib-rs", "lz4", "zstd"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "limits"] }
+zstd = { version = "0.14", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.test]
+opt-level = 1
+overflow-checks = true
