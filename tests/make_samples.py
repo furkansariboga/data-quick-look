@@ -279,14 +279,15 @@ def not_ours():
         (out / f"flipped-{stem}.{extension}").write_bytes(damaged)
 
 
+if "--big" in sys.argv:
+    big_sqlite(700_000)
+    big_parquet(20_000_000)
+    big_hdf5(12_000_000)
+    sys.exit()
 workshop()
 odd_sqlite()
 wal()
 parquet()
 hdf5()
 not_ours()
-if "--big" in sys.argv:
-    big_sqlite(700_000)
-    big_parquet(20_000_000)
-    big_hdf5(12_000_000)
 print(f"{len(list(out.iterdir()))} files in {out.name}")
