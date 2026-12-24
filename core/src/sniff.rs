@@ -51,7 +51,7 @@ pub fn sniff(path: &Path) -> Result<Format, Error> {
     }
     let word = |i: usize| head.get(i..i + 4).unwrap_or_default();
     Err(match head {
-        h if h.starts_with(&[0x0e, 0x03, 0x13, 0x01]) => "This is an HDF4 file. Only HDF5 files can be shown.",
+        [0x0e, 0x03, 0x13, 0x01, ..] => "This is an HDF4 file. Only HDF5 files can be shown.",
         h if h.starts_with(b"CDF\x01") || h.starts_with(b"CDF\x02") || h.starts_with(b"CDF\x05") => {
             "This is a classic NetCDF file. Only NetCDF-4 files, which are HDF5 files, can be shown."
         }

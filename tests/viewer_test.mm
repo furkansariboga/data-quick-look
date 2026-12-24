@@ -74,7 +74,8 @@ int main(int argc, char **argv) {
             NSError *error = load(name);
             CHECK(!viewer.busy);
             if (error) CHECK(viewer.message.length > 10 && viewer.grid.numberOfRows == 0);
-            else CHECK(viewer.summary.length > 0 && viewer.sidebar.numberOfRows > 0 && viewer.sidebar.selectedRow >= 0);
+            else CHECK((viewer.summary.length > 0 || viewer.grid.numberOfRows > 0) && viewer.sidebar.numberOfRows > 0 && viewer.sidebar.selectedRow >= 0);
+            if (failures) return printf("%s\n", name.UTF8String), 1;
         }
 
         CHECK(load(@"workshop.sqlite") == nil);

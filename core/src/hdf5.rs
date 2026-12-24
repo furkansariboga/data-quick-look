@@ -459,7 +459,8 @@ fn natural(a: &str, b: &str) -> Ordering {
             (None, None) => return a.cmp(b),
             (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => number(&mut x).cmp(&number(&mut y)),
             (c, d) => {
-                (x.next(), y.next());
+                x.next();
+                y.next();
                 c.map(|c| c.to_ascii_lowercase()).cmp(&d.map(|d| d.to_ascii_lowercase()))
             }
         };

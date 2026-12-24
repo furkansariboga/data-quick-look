@@ -3,6 +3,7 @@
 //!
 //! Every function trusts its caller to follow the header: pointers are either
 //! null or valid, and handles are not used after they were freed.
+#![allow(clippy::missing_safety_doc)] // the rules for callers are in core/include/data_core.h
 
 use crate::model::{Control, Document, Error, Limits, Table, View};
 use std::ffi::{c_char, c_int, CStr, CString, OsStr};

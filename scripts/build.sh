@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 generator="Unix Makefiles"
 command -v ninja >/dev/null && generator=Ninja
-cmake -S . -B build/release -G "$generator" -DCMAKE_BUILD_TYPE=Release >build/configure.log ||
+cmake -S . -B build/release -G "$generator" -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="$(command -v python3)" >build/configure.log ||
     { cat build/configure.log; exit 1; }
 cmake --build build/release --parallel "$(sysctl -n hw.ncpu)"
 [[ "${1:-}" == --no-test ]] || ctest --test-dir build/release --output-on-failure --parallel 4

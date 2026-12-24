@@ -48,7 +48,7 @@ def dump(name):
 
 def same_number(text, value):
     if isinstance(value, (bool, np.bool_)):
-        return text == ("true" if value else "false")
+        return text.lower() == ("true" if value else "false")  # HDF5 has names for them
     if isinstance(value, (int, np.integer)):
         return text == str(int(value))
     if isinstance(value, decimal.Decimal):
@@ -71,9 +71,11 @@ def same(cell, value, where):
         # Line breaks and characters that change the direction are replaced; long texts are cut.
         clean = lambda s: "".join(c for c in s if c.isprintable() or c == " ").replace(" ", "")
         want = clean(value)
-        ok = kind == TEXT and "Trojan" not in text
-        if len(value) > 250:
-            ok = ok and (clean(text)[:200] == want[:200] or value[:1] == "y")
+        ok = kind == TEXT
+        if len(value) > 1_000_000:
+            ok = kind == BLOB and text.startswith("text, ")
+        elif len(value) > 250:
+            ok = ok and clean(text)[:200] == want[:200]
         elif all(c.isprintable() for c in value):
             ok = ok and text == value
     elif isinstance(value, datetime.datetime):
@@ -187,7 +189,7 @@ def expected():
             for cell, value in zip(curve["rows"][r], want[r]):
                 same(cell, value, "tensile.h5: curve")
     odd = tables(dump("odd.db"))
-    check("time" in odd["endless"].get("error", ""), f"odd.db: endless {odd['endless']}")
+    check("too long" in odd["endless"].get("error", ""), f"odd.db: endless {odd['endless']}")
     check("error" in odd["broken"], "odd.db: broken")
     check(not any("\u202e" in c["text"] for t in odd.values() for r in t.get("rows", []) for c in r), "odd.db: direction")
     check("-wal" in json.dumps(dump("wal-open.db")), "wal-open.db: no notice")

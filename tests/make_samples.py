@@ -133,7 +133,8 @@ def parquet():
     })
     for codec in ("none", "snappy", "gzip", "zstd", "lz4", "brotli"):
         pq.write_table(table, out / f"weather-{codec}.parquet", compression=codec, row_group_size=900)
-    pq.write_table(table, out / "weather-v2.parquet", compression="zstd", data_page_version="2.0", version="2.6", use_dictionary=False,
+    plain = table.set_column(1, "station", table["station"].cast(pa.string()))
+    pq.write_table(plain, out / "weather-v2.parquet", compression="zstd", data_page_version="2.0", version="2.6", use_dictionary=False,
                    column_encoding={"temperature_c": "BYTE_STREAM_SPLIT", "time": "DELTA_BINARY_PACKED", "station": "DELTA_BYTE_ARRAY"})
 
     day = datetime.date(2026, 2, 28)
