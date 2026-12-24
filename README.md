@@ -74,7 +74,8 @@ else, the preview says so.
   one slice.
 - Numbers are on the right, `NULL` is gray, and binary data shows as its size.
 - A yellow bar says when you see only a part of the data.
-- Finder gets small pictures of the first table.
+- Finder gets small pictures of the first table, except for `.sqlite`, `.sqlite3`
+  and `.db` files. macOS does not let apps make pictures for these.
 
 ![A dataset in a made-up HDF5 file, with the tree of groups](docs/preview-hdf5.png)
 

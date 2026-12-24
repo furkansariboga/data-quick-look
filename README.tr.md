@@ -74,7 +74,9 @@ biçimdeyse önizleme bunu söyler.
   değerler. Üç veya daha çok boyutlu veri kümelerinden bir dilim gösterir.
 - Sayılar sağa hizalıdır, `NULL` gridir, ikili veriler boyutuyla görünür.
 - Verinin yalnızca bir bölümünü görüyorsanız sarı bir şerit bunu söyler.
-- Finder'da ilk tablonun küçük bir resmi görünür.
+- Finder'da ilk tablonun küçük bir resmi görünür. `.sqlite`, `.sqlite3` ve `.db`
+  dosyalarında görünmez, çünkü macOS uygulamaların bunlar için resim üretmesine izin
+  vermez.
 
 Uygulamanın arayüzü İngilizcedir.
 

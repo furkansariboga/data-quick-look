@@ -47,7 +47,7 @@
         NSString *text = [[rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor : @.6}] base64EncodedStringWithOptions:0];
         os_log_t log = os_log_create("io.github.furkansariboga.DataQuickLook", "preview");
         for (NSUInteger i = 0, n = 0; i < text.length; i += 800, ++n)
-            os_log(log, "picture %{public}lu %{public}@", (unsigned long)n, [text substringWithRange:NSMakeRange(i, MIN(800, text.length - i))]);
+            os_log(log, "picture %{public}lu %{public}@", (unsigned long)n, [text substringWithRange:NSMakeRange(i, MIN((NSUInteger)800, text.length - i))]);
         os_log(log, "picture end");
     });
 }
