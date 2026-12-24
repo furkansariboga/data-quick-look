@@ -29,7 +29,10 @@ static NSError *load(NSString *name) {
 static NSBitmapImageRep *picture(NSString *name) {
     [viewer layoutSubtreeIfNeeded];
     [viewer.window display];
-    NSBitmapImageRep *rep = [viewer bitmapImageRepForCachingDisplayInRect:viewer.bounds];
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:(NSInteger)(viewer.bounds.size.width * 2)
+        pixelsHigh:(NSInteger)(viewer.bounds.size.height * 2) bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    rep.size = viewer.bounds.size;  // two pixels per point
     [viewer cacheDisplayInRect:viewer.bounds toBitmapImageRep:rep];
     [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[pictures stringByAppendingPathComponent:name] atomically:YES];
     return rep;

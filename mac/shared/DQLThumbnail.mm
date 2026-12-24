@@ -23,7 +23,7 @@
     NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:context flipped:YES];
     CGContextSaveGState(context);
     // Units with y down. Small pictures have fewer and larger cells.
-    CGFloat units = points <= 40 ? 64 : points <= 80 ? 110 : points <= 160 ? 170 : 230;
+    CGFloat units = points <= 40 ? 84 : points <= 80 ? 110 : points <= 160 ? 170 : 230;
     CGContextTranslateCTM(context, CGRectGetMinX(rect), CGRectGetMaxY(rect));
     CGContextScaleCTM(context, rect.size.width / units, -rect.size.height / units);
 
@@ -35,7 +35,7 @@
 
     const DQLTable *table = _sheet.table;
     const CGFloat rowHeight = 15, font = 9.5, headerHeight = 17;
-    NSInteger columns = MIN((NSInteger)table->columnCount, MAX(1, (NSInteger)(card.size.width / 46)));
+    NSInteger columns = MIN((NSInteger)table->columnCount, MAX(1, (NSInteger)(card.size.width / (points <= 40 ? 38 : 46))));
     NSColor *blue = [NSColor colorWithSRGBRed:.09 green:.38 blue:.91 alpha:1];
     [blue setFill];
     NSRectFill(NSMakeRect(NSMinX(card), NSMinY(card), card.size.width, headerHeight));
@@ -44,8 +44,8 @@
     CGFloat widths[8] = {0}, sum = 0;
     columns = MIN(columns, 8);
     for (NSInteger c = 0; c < columns; ++c) {
-        NSUInteger letters = MAX(4, MIN(16, DQLString(table->columns[c].name).length));
-        for (size_t r = 0; r < table->rowCount; ++r) letters = MAX(letters, MIN(16, [_sheet textAtRow:(NSInteger)r column:c].length));
+        NSUInteger letters = MAX((NSUInteger)4, MIN((NSUInteger)16, DQLString(table->columns[c].name).length));
+        for (size_t r = 0; r < table->rowCount; ++r) letters = MAX(letters, MIN((NSUInteger)16, [_sheet textAtRow:(NSInteger)r column:c].length));
         sum += widths[c] = (CGFloat)letters;
     }
     NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];

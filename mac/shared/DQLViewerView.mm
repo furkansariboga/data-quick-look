@@ -30,6 +30,16 @@ static const CGFloat kMargin = 12;
 - (BOOL)acceptsFirstResponder { return NO; }
 @end
 
+// The table view would set its own height, which has room for one line only.
+@interface DQLHeaderView : NSTableHeaderView
+@property(nonatomic) CGFloat height;
+@end
+@implementation DQLHeaderView
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:NSMakeSize(size.width, self.height ?: size.height)]; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+@end
+
 // The name of a column, and its type below.
 @interface DQLHeaderCell : NSTableHeaderCell
 @property(nonatomic, copy) NSString *detail;
@@ -46,20 +56,29 @@ static const CGFloat kMargin = 12;
     style.lineBreakMode = NSLineBreakByTruncatingTail;
     NSRect line = NSInsetRect(frame, 6, 0);
     BOOL two = self.detail.length > 0;
+    if (self.stringValue.length == 0) return;  // the space after the last column
     line.size.height = 15;
-    line.origin.y = two ? NSMinY(frame) + 3 : NSMidY(frame) - 8;
+    line.origin.y = NSMidY(frame) - (two ? 14 : 8);
     [self.stringValue drawInRect:line withAttributes:@{
         NSFontAttributeName : [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold],
         NSForegroundColorAttributeName : NSColor.labelColor,
         NSParagraphStyleAttributeName : style
     }];
     if (!two) return;
-    line.origin.y += 15;
+    line.origin.y += 14;
     [self.detail drawInRect:line withAttributes:@{
-        NSFontAttributeName : [NSFont systemFontOfSize:10],
+        NSFontAttributeName : [NSFont systemFontOfSize:9],
         NSForegroundColorAttributeName : NSColor.secondaryLabelColor,
         NSParagraphStyleAttributeName : style
     }];
+}
+@end
+
+@interface DQLSplitView : NSSplitView
+@end
+@implementation DQLSplitView
+- (void)drawDividerInRect:(NSRect)rect {
+    if (!self.subviews.firstObject.hidden) [super drawDividerInRect:rect];
 }
 @end
 
@@ -127,6 +146,7 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
     _sidebarScroll.hasHorizontalScroller = NO;
 
     _grid = [[DQLGridView alloc] init];
+    _grid.headerView = [[DQLHeaderView alloc] initWithFrame:NSMakeRect(0, 0, 100, 24)];
     _grid.rowHeight = 19;
     _grid.usesAlternatingRowBackgroundColors = YES;
     _grid.gridStyleMask = NSTableViewSolidVerticalGridLineMask;
@@ -156,7 +176,8 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
     box.borderWidth = 0;
     box.cornerRadius = 5;
     box.fillColor = [NSColor.systemYellowColor colorWithAlphaComponent:.18];
-    [box addSubview:_noticeLabel];
+    box.contentViewMargins = NSZeroSize;
+    [box.contentView addSubview:_noticeLabel];
     _noticeBox = box;
     _messageLabel = makeLabel(13, NSFontWeightRegular, NSColor.secondaryLabelColor);
     _messageLabel.alignment = NSTextAlignmentCenter;
@@ -169,7 +190,7 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
 
     _content = [[NSView alloc] init];
     for (NSView *v in @[ _gridScroll, _title, _summaryLabel, _views, _noticeBox, _messageLabel, _spinner ]) [_content addSubview:v];
-    _split = [[NSSplitView alloc] initWithFrame:self.bounds];
+    _split = [[DQLSplitView alloc] initWithFrame:self.bounds];
     _split.vertical = YES;
     _split.dividerStyle = NSSplitViewDividerStyleThin;
     _split.delegate = self;
@@ -216,6 +237,7 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
     if (_sidebarScroll.hidden == hidden) return;
     _sidebarScroll.hidden = hidden;
     [_split adjustSubviews];
+    _split.needsDisplay = YES;
     if (!hidden) [_split setPosition:kSidebarWidth ofDividerAtIndex:0];
 }
 
@@ -400,6 +422,7 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
     _summaryLabel.toolTip = _summaryLabel.stringValue;
     _noticeLabel.stringValue = sheet ? DQLString(sheet.table->notice) : @"";
     _noticeBox.hidden = _noticeLabel.stringValue.length == 0;
+    if (_items.count == 0) _views.hidden = YES;
     _sheet = sheet;
     if (sheet) {
         const DQLTable *table = sheet.table;
@@ -413,12 +436,12 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
             types = types || column.detail[0];
             [self addColumn:(NSInteger)c name:DQLString(column.name) detail:DQLString(column.detail) numeric:column.numeric width:[self widthOfColumn:c]];
         }
-        NSRect header = _grid.headerView.frame;
-        header.size.height = types ? 36 : 24;
-        _grid.headerView.frame = header;
+        DQLHeaderView *header = (DQLHeaderView *)_grid.headerView;
+        header.height = types ? 28 : 24;
+        [header setFrameSize:header.frame.size];
         [_gridScroll tile];
         [_grid reloadData];
-        [_grid scrollPoint:NSMakePoint(0, -header.size.height)];
+        [_grid scrollPoint:NSMakePoint(0, -header.height)];
         if (table->rowCount == 0) _messageLabel.stringValue = @"There are no rows.";
     }
     [self layoutContent];
@@ -432,14 +455,18 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
     const DQLTable *table = _sheet.table;
     const DQLColumn &column = table->columns[c];
     CGFloat width = [DQLString(column.name) sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold]}].width;
-    width = MAX(width, MIN(130, [DQLString(column.detail) sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:10]}].width));
-    // The longest of the first texts, by letters, is close enough.
-    const char *longest = "";
-    for (size_t r = 0; r < MIN(table->rowCount, (size_t)100); ++r) {
+    width = MAX(width, MIN(130, [DQLString(column.detail) sizeWithAttributes:@{NSFontAttributeName : [NSFont systemFontOfSize:9]}].width));
+    // Measuring is slow: only the first rows, and only texts that are not much shorter than the longest.
+    size_t longest = 0;
+    int measured = 0;
+    for (size_t r = 0; r < MIN(table->rowCount, (size_t)100) && measured < 12; ++r) {
         const char *text = table->cells[r * table->columnCount + c].text;
-        if (strlen(text) > strlen(longest)) longest = text;
+        size_t length = strlen(text);
+        if (length * 10 < longest * 9 || length == 0) continue;
+        longest = MAX(longest, length);
+        width = MAX(width, [self widthOf:DQLString(text)]);
+        ++measured;
     }
-    width = MAX(width, [self widthOf:DQLString(longest)]);
     BOOL fewColumns = table->columnCount <= 3;
     return MAX(44, MIN(fewColumns ? 420 : 280, ceil(width) + 16));
 }

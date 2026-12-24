@@ -243,6 +243,17 @@ def hdf5():
         (out / "raw.bin").write_bytes(b"\7" * 80)
         f.create_dataset("external data", (10,), "f8", external=[("raw.bin", 0, 80)])
         f["fine"] = [1, 2, 3]
+    # h5py has no writer for these two, so the chunks are made here.
+    with h5py.File(out / "plugins.h5", "w") as f:
+        data = (np.arange(400, dtype="<i4") // 5).tobytes()
+        lz4 = pa.compress(data, "lz4_raw", asbytes=True)
+        for name, number, chunk in (("zstandard", 32015, pa.compress(data, "zstd", asbytes=True)),
+                                    ("lz4", 32004, struct.pack(">QII", len(data), len(data), len(lz4)) + lz4), ("unknown", 32001, data)):
+            options = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+            options.set_chunk((400,))
+            options.set_filter(number, h5py.h5z.FLAG_OPTIONAL, ())
+            d = h5py.h5d.create(f.id, name.encode(), h5py.h5t.STD_I32LE, h5py.h5s.create_simple((400,)), options)
+            d.write_direct_chunk((0,), chunk)
     with h5py.File(out / "userblock.h5", "w", userblock_size=1024) as f:
         f["x"] = [1, 2, 3]
     with h5py.File(out / "many.h5", "w", libver="latest") as f:

@@ -196,6 +196,10 @@ def expected():
     check("-wal" not in json.dumps(dump("wal-closed.db")).replace("only in the -wal file", ""), "wal-closed.db: notice")
     elsewhere = tables(dump("elsewhere.h5"))
     check("error" in elsewhere["external data"] and "error" in elsewhere["virtual"], "elsewhere.h5 was followed")
+    plugins = tables(dump("plugins.h5"))
+    for name in ("zstandard", "lz4"):
+        check([texts(plugins[name], r)[0] for r in range(400)] == [str(i // 5) for i in range(400)], f"plugins.h5: {plugins[name].get('error', name)}")
+    check("not supported" in plugins["unknown"].get("error", ""), f"plugins.h5: {plugins['unknown']}")
     for name, words in {
         "empty.db": "empty", "short.db": "not an SQLite, Parquet or HDF5", "text.db": "not an SQLite, Parquet or HDF5",
         "random.sqlite": "encrypted or damaged", "hdf4.hdf": "HDF4", "classic.nc4": "NetCDF", "berkeley.db": "Berkeley DB", "duck.db": "DuckDB",
