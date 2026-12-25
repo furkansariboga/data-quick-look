@@ -54,12 +54,13 @@ static NSError *makeError(DQLStatus status, const char *message) {
 - (NSString *)format { return DQLString(dql_format(_document)); }
 - (NSInteger)firstNode { return (NSInteger)dql_first(_document); }
 - (void)cancel { dql_cancel(_document); }
+- (uint64_t)order { return dql_order(_document); }
 
 - (DQLSheet *)sheetForNode:(NSInteger)node structure:(BOOL)structure rows:(NSInteger)rows columns:(NSInteger)columns
-                maxSeconds:(double)seconds error:(NSError **)error {
+                maxSeconds:(double)seconds order:(uint64_t)order error:(NSError **)error {
     char message[1024] = "";
     const DQLTable *table = nullptr;
-    DQLStatus status = dql_table(_document, (size_t)node, structure, (size_t)rows, (size_t)columns, seconds, &table, message, sizeof message);
+    DQLStatus status = dql_table(_document, (size_t)node, structure, (size_t)rows, (size_t)columns, seconds, order, &table, message, sizeof message);
     if (status == DQLDone) return [[DQLSheet alloc] initWithTable:table];
     if (error) *error = makeError(status, message);
     return nil;

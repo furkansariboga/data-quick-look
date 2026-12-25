@@ -23,7 +23,7 @@ fn main() {
             if view == View::Structure && node.structure.is_empty() {
                 continue;
             }
-            control.restart(limits.time);
+            control.restart(control.order(), limits.time);
             let start = Instant::now();
             match document.table(i, view, &limits) {
                 Err(Error::Message(e)) => println!("{view:?} error\t{e}"),

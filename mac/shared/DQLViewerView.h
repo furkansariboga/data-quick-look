@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 // at all after a newer load.
 - (void)loadURL:(NSURL *)url completion:(nullable void (^)(NSError *_Nullable error))completion;
 - (void)cancel;
+// Loads again what `cancel` stopped, if anything.
+- (void)resume;
 
 // For tests.
 @property(nonatomic, readonly) NSOutlineView *sidebar;

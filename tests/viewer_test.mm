@@ -1,6 +1,8 @@
 // Loads files into the viewer, uses its controls, and checks and saves what it
 // shows: viewer-test <samples> <directory for pictures>
+// Or stops and continues loading: viewer-test <samples> loading
 #import <Cocoa/Cocoa.h>
+#import <Quartz/Quartz.h>
 
 #import "DQLThumbnail.h"
 #import "DQLViewerView.h"
@@ -56,12 +58,47 @@ static NSBitmapImageRep *thumbnail(NSString *name, NSInteger pixels, CGFloat poi
     return rep;
 }
 
+static void testLoading() {
+    // A cancel right before the reader starts still ends a view without an end.
+    for (int i = 0; i < 5 && !failures; ++i) {
+        CHECK(load(@"odd.db") == nil);
+        NSInteger row = 0;
+        while (row < viewer.sidebar.numberOfRows && ![[[viewer.sidebar itemAtRow:row] valueForKey:@"name"] isEqual:@"endless"]) ++row;
+        CHECK(row < viewer.sidebar.numberOfRows);
+        [viewer.sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row] byExtendingSelection:NO];
+        usleep(20000);  // the reader now asks the main thread whether to start
+        __block BOOL cancelled = NO;
+        dispatch_async(dispatch_get_main_queue(), ^{ [viewer cancel]; cancelled = YES; });
+        CHECK(wait(^{ return cancelled; }));
+        // Nothing here cancels a second time, as a new load would.
+        __block BOOL idle = NO;
+        NSDate *start = [NSDate date];
+        dispatch_async([viewer valueForKey:@"_queue"], ^{ dispatch_async(dispatch_get_main_queue(), ^{ idle = YES; }); });
+        CHECK(wait(^{ return idle; }));
+        CHECK(-start.timeIntervalSinceNow < 3);
+    }
+
+    // A preview that disappears while it loads continues when it appears again.
+    for (NSNumber *delay in @[ @0, @.05, @.3 ]) {
+        NSViewController<QLPreviewingController> *preview = [[NSClassFromString(@"PreviewViewController") alloc] init];
+        DQLViewerView *shown = (DQLViewerView *)preview.view;
+        [preview preparePreviewOfFileAtURL:[NSURL fileURLWithPath:[samples stringByAppendingPathComponent:@"many.h5"]] completionHandler:^(NSError *) {}];
+        [preview viewWillAppear];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:delay.doubleValue]];
+        [preview viewDidDisappear];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.1]];
+        CHECK(!shown.busy);
+        [preview viewWillAppear];
+        CHECK(wait(^{ return (BOOL)(!shown.busy && shown.summary.length > 0); }));
+    }
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 3) return 64;
         samples = @(argv[1]);
         pictures = @(argv[2]);
-        [NSFileManager.defaultManager createDirectoryAtPath:pictures withIntermediateDirectories:YES attributes:nil error:nil];
+        if (![pictures isEqual:@"loading"]) [NSFileManager.defaultManager createDirectoryAtPath:pictures withIntermediateDirectories:YES attributes:nil error:nil];
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
@@ -69,6 +106,12 @@ int main(int argc, char **argv) {
                                                          backing:NSBackingStoreBuffered defer:NO];
         viewer = [[DQLViewerView alloc] initWithFrame:NSMakeRect(0, 0, 900, 560)];
         window.contentView = viewer;
+
+        if ([pictures isEqual:@"loading"]) {
+            testLoading();
+            printf(failures ? "%d checks failed\n" : "all checks passed\n", failures);
+            return failures != 0;
+        }
 
         // Every sample gives rows or a sentence, never nothing.
         for (NSString *name in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:samples error:nil] sortedArrayUsingSelector:@selector(compare:)]) {

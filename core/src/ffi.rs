@@ -171,6 +171,11 @@ pub unsafe extern "C" fn dql_cancel(document: *const DocumentHandle) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn dql_order(document: *const DocumentHandle) -> u64 {
+    unsafe { &*document }.control.order()
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn dql_close(document: *mut DocumentHandle) {
     if !document.is_null() {
         let contents = unsafe { Box::from_raw(document) }.document;
@@ -189,6 +194,7 @@ pub unsafe extern "C" fn dql_table(
     max_rows: usize,
     max_columns: usize,
     limit: f64,
+    order: u64,
     out: *mut *const TableHandle,
     error: *mut c_char,
     size: usize,
@@ -196,7 +202,7 @@ pub unsafe extern "C" fn dql_table(
     let handle = unsafe { &*document };
     unsafe { *out = std::ptr::null() };
     let limits = Limits { rows: max_rows.clamp(1, 100_000), columns: max_columns.clamp(1, 1000), time: seconds(limit) };
-    handle.control.restart(limits.time);
+    handle.control.restart(order, limits.time);
     if node >= handle.nodes.len() {
         return report(&"There is no such table.".into(), error, size);
     }

@@ -117,7 +117,9 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
     DQLItem *_shown;
     DQLSheet *_sheet;
     NSUInteger _generation;  // of the newest load, to drop older results
-    BOOL _filling;
+    NSURL *_url;
+    void (^_completion)(NSError *);  // of the load that runs or was stopped
+    BOOL _filling, _stopped;
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -292,14 +294,24 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
 }
 
 - (void)cancel {
+    _stopped = _stopped || _busy;
     ++_generation;
     [_file cancel];
     _busy = NO;
     [_spinner stopAnimation:nil];
 }
 
+- (void)resume {
+    if (!_stopped) return;
+    if (_file) [self showItem:_shown structure:_views.selectedSegment == 1 completion:_completion];
+    else [self loadURL:_url completion:_completion];
+}
+
 - (void)loadURL:(NSURL *)url completion:(void (^)(NSError *))completion {
     [self cancel];
+    _stopped = NO;
+    _url = url;
+    _completion = completion;
     NSUInteger generation = _generation;
     _file = nil;
     _items = nil;
@@ -318,6 +330,7 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
             if (!file) {
                 self.busy = NO;
                 [self showMessage:error.localizedDescription];
+                self->_completion = nil;
                 if (completion) completion(error);
                 return;
             }
@@ -374,6 +387,8 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
 - (void)showItem:(DQLItem *)item structure:(BOOL)structure completion:(void (^)(NSError *))completion {
     [_file cancel];
     NSUInteger generation = ++_generation;
+    _stopped = NO;
+    _completion = completion;
     if (item != _shown) {
         _views.hidden = item.structure.length == 0;
         if (!_views.hidden) [_views setLabel:item.structure forSegment:1];
@@ -384,6 +399,7 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
     _title.toolTip = item.name;
     DQLFile *file = _file;
     NSInteger node = item.node;
+    uint64_t order = file.order;
     // Quick tables replace the last one directly; only slow ones show the spinner.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{
         if (generation != self->_generation || self->_shown != item || !self->_busy) return;
@@ -397,12 +413,13 @@ static NSTextField *makeLabel(CGFloat size, NSFontWeight weight, NSColor *color)
         dispatch_sync(dispatch_get_main_queue(), ^{ wanted = generation == self->_generation; });
         if (!wanted) return;
         NSError *error = nil;
-        DQLSheet *sheet = [file sheetForNode:node structure:structure rows:kMaxRows columns:kMaxColumns maxSeconds:5 error:&error];
+        DQLSheet *sheet = [file sheetForNode:node structure:structure rows:kMaxRows columns:kMaxColumns maxSeconds:5 order:order error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != self->_generation) return;
             self.busy = NO;
             [self showSheet:sheet];
             if (!sheet) [self showMessage:error.localizedDescription];
+            self->_completion = nil;
             if (completion) completion(error);
         });
     });

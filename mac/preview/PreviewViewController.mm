@@ -53,6 +53,11 @@
 }
 #endif
 
+- (void)viewWillAppear {
+    [super viewWillAppear];
+    [(DQLViewerView *)self.view resume];
+}
+
 - (void)viewDidDisappear {
     [super viewDidDisappear];
     [(DQLViewerView *)self.view cancel];

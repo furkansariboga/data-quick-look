@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
                 for (int structure = 0; structure <= (nodes[i].structure[0] != 0); ++structure) {
                     const DQLTable *table = nullptr;
                     auto one = Clock::now();
-                    if (dql_table(document, i, structure, 100, 50, .5, &table, error, sizeof error) == DQLDone) dql_table_free(table);
+                    if (dql_table(document, i, structure, 100, 50, .5, 0, &table, error, sizeof error) == DQLDone) dql_table_free(table);
                     if (since(one) > 2) {
                         printf("%s: a table took %.1f s\n", sample.name.c_str(), since(one));
                         fs::copy_file(path, work / ("slow-" + std::to_string(files) + "-" + sample.name), fs::copy_options::overwrite_existing);

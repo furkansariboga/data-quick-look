@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
         for (int structure = 0; structure <= (nodes[i].structure[0] != 0); ++structure) {
             printf(",\"%s\":{", structure ? "second" : "table");
             const DQLTable *table = nullptr;
-            if (dql_table(document, i, structure, rows, 200, 5, &table, error, sizeof error) != DQLDone) {
+            if (dql_table(document, i, structure, rows, 200, 5, 0, &table, error, sizeof error) != DQLDone) {
                 text("error", error);
                 printf("}");
                 continue;

@@ -1,6 +1,6 @@
 //! What the readers have in common.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -46,27 +46,34 @@ impl From<std::io::Error> for Error {
 /// ask it whenever they read from the file.
 #[derive(Debug)]
 pub struct Control {
-    cancelled: AtomicBool,
+    cancels: AtomicU64,
+    /// The number of cancels when the current work was ordered.
+    ordered: AtomicU64,
     deadline: Mutex<Instant>,
 }
 
 impl Control {
     pub fn new(limit: Duration) -> Self {
-        Control { cancelled: AtomicBool::new(false), deadline: Mutex::new(Instant::now() + limit) }
+        Control { cancels: AtomicU64::new(0), ordered: AtomicU64::new(0), deadline: Mutex::new(Instant::now() + limit) }
+    }
+
+    /// For `restart`: a cancel after this call ends the work, even before it starts.
+    pub fn order(&self) -> u64 {
+        self.cancels.load(Ordering::Relaxed)
     }
 
     /// Starts the next piece of work.
-    pub fn restart(&self, limit: Duration) {
-        self.cancelled.store(false, Ordering::Relaxed);
+    pub fn restart(&self, order: u64, limit: Duration) {
+        self.ordered.store(order, Ordering::Relaxed);
         *self.deadline.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now() + limit;
     }
 
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancels.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn check(&self) -> Result<(), Error> {
-        if self.cancelled.load(Ordering::Relaxed) {
+        if self.cancels.load(Ordering::Relaxed) != self.ordered.load(Ordering::Relaxed) {
             Err(Error::Cancelled)
         } else if Instant::now() > *self.deadline.lock().unwrap_or_else(|e| e.into_inner()) {
             Err(Error::TimedOut)

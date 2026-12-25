@@ -19,9 +19,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSInteger firstNode;
 // With `structure`: the columns or attributes instead of the data.
 - (nullable DQLSheet *)sheetForNode:(NSInteger)node structure:(BOOL)structure rows:(NSInteger)rows columns:(NSInteger)columns
-                         maxSeconds:(double)seconds error:(NSError **)error;
-// Ends reading soon. Works from any thread.
+                         maxSeconds:(double)seconds order:(uint64_t)order error:(NSError **)error;
+// Ends reading soon if its order is from before. Both work from any thread.
 - (void)cancel;
+@property(nonatomic, readonly) uint64_t order;
 @end
 
 NSString *DQLString(const char *text);

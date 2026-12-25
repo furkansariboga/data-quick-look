@@ -14,7 +14,7 @@
     result->_format = file.format;
     // A table that can't be read must not take the picture away: try a few more.
     for (NSInteger i = file.firstNode, tries = 0; i < file.nodeCount && tries < 4 && !result->_sheet; ++i, ++tries)
-        result->_sheet = [file sheetForNode:i structure:NO rows:12 columns:5 maxSeconds:4 error:error];
+        result->_sheet = [file sheetForNode:i structure:NO rows:12 columns:5 maxSeconds:4 order:file.order error:error];
     return result->_sheet ? result : nil;
 }
 

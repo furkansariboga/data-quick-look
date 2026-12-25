@@ -1,5 +1,5 @@
 // The Rust core as C functions. Strings are UTF-8 and belong to their owner.
-// Functions of one document must not run at the same time, except dql_cancel.
+// Functions of one document must not run at the same time, except dql_cancel and dql_order.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -54,10 +54,12 @@ const DQLNode *dql_nodes(const DQLDocument *document, size_t *count);
 size_t dql_first(const DQLDocument *document);  // the entry to show first
 
 DQLStatus dql_table(const DQLDocument *document, size_t node, bool structure, size_t maxRows, size_t maxColumns, double maxSeconds,
-                    const DQLTable **table, char *error, size_t errorSize);
+                    uint64_t order, const DQLTable **table, char *error, size_t errorSize);
 void dql_table_free(const DQLTable *table);
-// Ends a running dql_table soon. Can be called from any thread.
+// Ends every dql_table soon whose `order` is from before this call, also one that
+// has not started yet. Both can be called from any thread.
 void dql_cancel(const DQLDocument *document);
+uint64_t dql_order(const DQLDocument *document);
 
 #ifdef __cplusplus
 }
