@@ -90,6 +90,10 @@ static void testLoading() {
         CHECK(!shown.busy);
         [preview viewWillAppear];
         CHECK(wait(^{ return (BOOL)(!shown.busy && shown.summary.length > 0); }));
+        // A finished one stays as it is.
+        [preview viewDidDisappear];
+        [preview viewWillAppear];
+        CHECK(!shown.busy && shown.summary.length > 0);
     }
 }
 
