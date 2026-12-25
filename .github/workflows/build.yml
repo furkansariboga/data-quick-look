@@ -33,6 +33,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"  # h5py has no wheels for the newest one
       - run: python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet -r tests/requirements.txt && echo "$RUNNER_TEMP/venv/bin" >>"$GITHUB_PATH"
       - run: scripts/build.sh
       - uses: actions/upload-artifact@v4
