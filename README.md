@@ -88,6 +88,8 @@ else, the preview says so.
 - A `-wal` file beside a SQLite database holds changes that are not in the
   database yet. The preview does not read it, but it tells you.
 - Encrypted files cannot be shown.
+- Parquet: a column whose lists have millions of elements cannot be shown. The
+  preview tells you.
 - HDF5: links to other files, external data and virtual datasets are not
   followed. Compression from plug-ins, such as Blosc, is not supported, except
   LZF, LZ4 and Zstandard. Szip was not tested. The tree stops at 3,000 entries

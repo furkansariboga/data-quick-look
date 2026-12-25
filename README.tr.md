@@ -92,6 +92,8 @@ Uygulamanın arayüzü İngilizcedir.
 - SQLite veritabanının yanındaki `-wal` dosyasında, veritabanına henüz işlenmemiş
   değişiklikler bulunur. Önizleme bu dosyayı okumaz ama size bildirir.
 - Şifreli dosyalar gösterilemez.
+- Parquet: listelerinde milyonlarca öğe olan bir sütun gösterilemez. Önizleme bunu
+  bildirir.
 - HDF5: başka dosyalara giden bağlantılar, dış veriler ve sanal veri kümeleri
   izlenmez. LZF, LZ4 ve Zstandard dışındaki eklenti sıkıştırmaları (örneğin Blosc)
   desteklenmez. Szip denenmedi. Ağaç 3.000 öğede ve 32 düzeyde durur.
