@@ -278,6 +278,7 @@ impl H5File {
         let step = u64::from(chunk).max(100).min((MAX_READ / row_bytes) as u64).max(1);
         let resolve = |r: &[u8], size: usize| dataset.resolve_vlen_reference_bytes(r, size);
         let render = Render { offset_size: self.offset_size(), resolve: &resolve };
+        let packed = if fields.is_none() { dataset.raw_datatype().ok().and_then(|raw| Packed::parse(&raw)) } else { None };
         let mut start = 0;
         while start < rows {
             let end = (start + step).min(rows);
@@ -305,7 +306,10 @@ impl H5File {
                             }
                         }
                         match fields {
-                            None => table.cells.push(render.cell(dtype, &value.0)),
+                            None => table.cells.push(match &packed {
+                                Some(p) => Cell::new(CellKind::Number, p.text(&value.0).unwrap_or_else(|| hex(&value.0))),
+                                None => render.cell(dtype, &value.0),
+                            }),
                             Some(fields) => table.cells.extend(fields[..shown].iter().map(|f| {
                                 let part = value.0.get(f.byte_offset as usize..).unwrap_or_default();
                                 render.cell(&f.datatype, part)
@@ -609,6 +613,84 @@ impl Render<'_> {
             out.push_str(&self.text(base, part, depth + 1));
         }
         out + "]"
+    }
+}
+
+/// A number that does not fill its bytes in the usual way, for example 12 bits
+/// in 2 bytes, a long double or a bfloat16.
+struct Packed {
+    big_endian: bool,
+    /// The first bit, and how many there are.
+    bits: (u32, u32),
+    kind: PackedKind,
+}
+
+enum PackedKind {
+    Integer { signed: bool },
+    Float { sign: u32, exponent: (u32, u32), fraction: (u32, u32), bias: u32, hidden_one: bool },
+}
+
+impl Packed {
+    /// From the description in the file. None for the usual numbers and other types.
+    fn parse(raw: &[u8]) -> Option<Packed> {
+        let (class, flags) = (raw.first()? & 15, raw.get(1..4)?);
+        let size = u32::from_le_bytes(*raw.get(4..)?.first_chunk()?);
+        let half = |at: usize| raw.get(at..at + 2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])));
+        if size == 0 || size > 16 || class > 1 || flags[0] & 0x41 > 1 {
+            return None;
+        }
+        let bits = (half(8)?, half(10)?);
+        let inside = |(first, count): (u32, u32)| count > 0 && first + count <= size * 8;
+        let kind = if class == 0 {
+            if bits == (0, size * 8) {
+                return None;
+            }
+            PackedKind::Integer { signed: flags[0] & 8 != 0 }
+        } else {
+            let p = raw.get(12..20)?;
+            let bias = u32::from_le_bytes([p[4], p[5], p[6], p[7]]);
+            let (exponent, fraction) = ((u32::from(p[0]), u32::from(p[1])), (u32::from(p[2]), u32::from(p[3])));
+            if matches!((size, exponent, fraction, bias), (2, (10, 5), (0, 10), 15) | (4, (23, 8), (0, 23), 127) | (8, (52, 11), (0, 52), 1023)) {
+                return None;
+            }
+            if !inside(exponent) || !inside(fraction) || exponent.1 > 30 || u32::from(flags[1]) >= size * 8 {
+                return None;
+            }
+            PackedKind::Float { sign: u32::from(flags[1]), exponent, fraction, bias, hidden_one: flags[0] >> 4 & 3 == 2 }
+        };
+        inside(bits).then_some(Packed { big_endian: flags[0] & 1 != 0, bits, kind })
+    }
+
+    fn text(&self, bytes: &[u8]) -> Option<String> {
+        if bytes.len() > 16 {
+            return None;
+        }
+        let join = |all: u128, b: &u8| all << 8 | u128::from(*b);
+        let value = if self.big_endian { bytes.iter().fold(0, join) } else { bytes.iter().rev().fold(0, join) };
+        let part = |(first, count): (u32, u32)| value >> first << (128 - count) >> (128 - count);
+        match self.kind {
+            PackedKind::Integer { signed: true } => Some((((value >> self.bits.0) << (128 - self.bits.1)) as i128 >> (128 - self.bits.1)).to_string()),
+            PackedKind::Integer { signed: false } => Some(part(self.bits).to_string()),
+            PackedKind::Float { sign, exponent, fraction, bias, hidden_one } => {
+                let (e, f) = (part(exponent) as i64, part(fraction));
+                let sign = if value >> sign & 1 != 0 { -1.0 } else { 1.0f64 };
+                // Without a hidden one, the first bit of the fraction stands for the one.
+                let point = i64::from(fraction.1) - i64::from(!hidden_one);
+                let below = f << (128 - point as u32 % 128);
+                if e == (1 << exponent.1) - 1 {
+                    return Some(format!("{:?}", if point > 0 && below != 0 { f64::NAN } else { sign * f64::INFINITY }));
+                }
+                let f = if hidden_one && e > 0 { f | 1 << fraction.1 } else { f };
+                if f == 0 {
+                    return Some(format!("{:?}", sign * 0.0));
+                }
+                let power = e.max(1) - i64::from(bias) - point;
+                let half = power / 2;
+                let x = f as f64 * 2f64.powi(half as i32) * 2f64.powi((power - half) as i32);
+                // Too large or too small for the numbers here.
+                (x.is_finite() && x != 0.0).then(|| format!("{:?}", sign * x))
+            }
+        }
     }
 }
 

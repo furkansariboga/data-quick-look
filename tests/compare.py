@@ -194,6 +194,23 @@ def expected():
     check(not any("\u202e" in c["text"] for t in odd.values() for r in t.get("rows", []) for c in r), "odd.db: direction")
     check("-wal" in json.dumps(dump("wal-open.db")), "wal-open.db: no notice")
     check("-wal" not in json.dumps(dump("wal-closed.db")).replace("only in the -wal file", ""), "wal-closed.db: notice")
+    long_view = tables(dump("long-view.db"))
+    check(len(long_view["parts"]["rows"]) == 300 and texts(long_view["largest"], 0) == ["119"], "long-view.db")
+    own = tables(dump("own-function.db"))["t"]
+    check(texts(own, 1) == ["6", "can't be read", "y"] and "generated" in own["notice"], f"own-function.db: {own}")
+    latin = tables(dump("latin-name.db"))
+    check(texts(latin["t"], 0) == ["1"] and any("not valid text" in t.get("error", "") for t in latin.values()), f"latin-name.db: {latin}")
+    same_names = tables(dump("same-names.parquet"))["Data"]
+    check([texts(same_names, r) for r in (0, 1)] == [["1", "a", "[3]"], ["2", "b", "[]"]], f"same-names.parquet: {same_names}")
+    huge = tables(dump("huge-list.parquet"))["Data"]
+    check(texts(huge, 0) == ["can't be read", "7"] and "too large" in huge["notice"], f"huge-list.parquet: {huge['notice']}")
+    packed = tables(dump("packed.h5"))
+    for name, want in {
+        "int12": [1, -1, 2047, -5], "int12 n-bit": [1, -1, 2047, -5], "uint10 big": [0, 1, 1023], "bfloat16": [1.5, -2.0, 0.0, 2.0**100],
+        "float80": [1.5, -2.0, 0.0, 0.1],
+    }.items():
+        got = [type(want[0])(texts(packed[name], r)[0]) for r in range(len(want))]
+        check(got == want, f"packed.h5: {name} {got}")
     elsewhere = tables(dump("elsewhere.h5"))
     check("error" in elsewhere["external data"] and "error" in elsewhere["virtual"], "elsewhere.h5 was followed")
     plugins = tables(dump("plugins.h5"))

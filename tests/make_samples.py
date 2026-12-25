@@ -97,6 +97,26 @@ def odd_sqlite():
     db.close()
 
 
+def difficult_sqlite():
+    """Databases that are fine, but need more than the usual."""
+    db = database("long-view.db")
+    db.executescript(f"""
+        CREATE TABLE t(a);
+        INSERT INTO t VALUES (1);
+        CREATE VIEW parts AS {" UNION ALL ".join(f"SELECT a + {i} AS a FROM t" for i in range(300))};
+        CREATE VIEW largest AS SELECT max({", ".join(map(str, range(120)))}) AS m;
+    """)
+    db.close()
+    db = database("own-function.db")
+    db.create_function("own", 1, lambda x: x, deterministic=True)
+    db.executescript("CREATE TABLE t(a, b AS (own(a)), c); INSERT INTO t VALUES (5, 'x'), (6, 'y');")
+    db.close()
+    db = database("latin-name.db")
+    db.executescript("CREATE TABLE nameXX(b); CREATE TABLE t(a); INSERT INTO t VALUES (1);")
+    db.close()
+    (out / "latin-name.db").write_bytes((out / "latin-name.db").read_bytes().replace(b"nameXX", b"name\xe9\xff"))
+
+
 def wal():
     db = database("wal.db")
     db.executescript("PRAGMA journal_mode = WAL; CREATE TABLE t(a); INSERT INTO t VALUES ('in the database'); PRAGMA wal_checkpoint(TRUNCATE);")
@@ -167,6 +187,13 @@ def parquet():
     pq.write_table(table.slice(0, 0), out / "no-rows.parquet")
     pq.write_table(pa.table({f"column_{i}": pa.array([i, i + 1]) for i in range(1200)}), out / "wide.parquet")
     pq.write_table(pa.table({"üç \"kolon\"": [1], "a\nb": [2]}), out / "names.pq")
+
+
+def difficult_parquet():
+    pq.write_table(pa.Table.from_arrays([pa.array([1, 2]), pa.array(["a", "b"]), pa.array([[3], []])], names=["x", "x", "x"]), out / "same-names.parquet")
+    # A few hundred bytes that unpack to millions of objects.
+    lists = pa.array([np.zeros(30_000_000, "i4")], pa.list_(pa.int32()))
+    pq.write_table(pa.table({"list": lists, "n": [7]}), out / "huge-list.parquet", compression="zstd")
 
 
 def big_parquet(rows):
@@ -263,6 +290,38 @@ def hdf5():
         f["/".join("g" * 60) + "/x"] = 1
 
 
+def packed_hdf5():
+    """Numbers that do not fill their bytes."""
+    with h5py.File(out / "packed.h5", "w") as f:
+        def dataset(name, kind, values, *filters):
+            options = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+            for number in filters:
+                options.set_chunk((len(values),))
+                options.set_filter(number)
+            d = h5py.h5d.create(f.id, name, kind, h5py.h5s.create_simple((len(values),)), options)
+            d.write(h5py.h5s.ALL, h5py.h5s.ALL, np.array(values))
+        short = h5py.h5t.STD_I16LE.copy()
+        short.set_precision(12)
+        dataset(b"int12", short, [1, -1, 2047, -5])
+        dataset(b"int12 n-bit", short, [1, -1, 2047, -5], h5py.h5z.FILTER_NBIT)
+        upper = h5py.h5t.STD_U16BE.copy()
+        upper.set_precision(10)
+        upper.set_offset(6)
+        dataset(b"uint10 big", upper, [0, 1, 1023])
+        brain = h5py.h5t.IEEE_F16LE.copy()
+        brain.set_fields(15, 7, 8, 0, 7)
+        brain.set_ebias(127)
+        dataset(b"bfloat16", brain, [1.5, -2.0, 0.0, 2.0**100])
+        # The long double of Intel processors, on any computer.
+        extended = h5py.h5t.IEEE_F64LE.copy()
+        extended.set_size(16)
+        extended.set_precision(80)
+        extended.set_fields(79, 64, 15, 0, 64)
+        extended.set_ebias(16383)
+        extended.set_norm(h5py.h5t.NORM_NONE)
+        dataset(b"float80", extended, [1.5, -2.0, 0.0, 0.1])
+
+
 def big_hdf5(rows):
     with h5py.File(out / "big.h5", "w") as f:
         d = f.create_dataset("signal", (rows, 16), "f8")  # not compressed: a gigabyte or more
@@ -298,8 +357,11 @@ if "--big" in sys.argv:
     sys.exit()
 workshop()
 odd_sqlite()
+difficult_sqlite()
 wal()
 parquet()
+difficult_parquet()
 hdf5()
+packed_hdf5()
 not_ours()
 print(f"{len(list(out.iterdir()))} files in {out.name}")

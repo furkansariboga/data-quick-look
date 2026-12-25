@@ -33,7 +33,8 @@ pub struct Database {
     shorter: Arc<AtomicU64>,
     start: Instant,
     nodes: Vec<Node>,
-    names: Vec<String>,
+    /// Without the names that are not UTF-8: SQLite can't be asked for those here.
+    names: Vec<Option<String>>,
     without_count: Vec<bool>,
     notices: Vec<String>,
     information: Vec<(String, Cell)>,
@@ -130,7 +131,7 @@ impl Database {
             rows.push(("Written by SQLite".into(), Cell::text(format!("{}.{}.{}", v / 1_000_000, v / 1000 % 1000, v % 1000))));
         }
         this.information = rows;
-        this.names.push(String::new());
+        this.names.push(None);
         this.without_count.push(false);
         this.nodes.push(node(NodeKind::Information, "Information", "", false));
         Ok(this)
@@ -146,13 +147,12 @@ impl Database {
         let mut rows = statement.query([]).map_err(convert)?;
         let mut extra = 0usize;
         while let Some(row) = rows.next().map_err(convert)? {
-            let bytes = |i: usize| -> Result<String, Error> {
-                Ok(match row.get_ref(i).map_err(convert)? {
-                    ValueRef::Text(t) => String::from_utf8(t.to_vec()).map_err(|_| Error::from("The database is damaged: a name is not text."))?,
-                    _ => String::new(),
-                })
+            let bytes = |i: usize| match row.get_ref(i) {
+                Ok(ValueRef::Text(t)) => t,
+                _ => b"".as_slice(),
             };
-            let (name, kind) = (bytes(0)?, bytes(1)?);
+            let exact = std::str::from_utf8(bytes(0)).ok().map(String::from);
+            let (name, kind) = (String::from_utf8_lossy(bytes(0)), String::from_utf8_lossy(bytes(1)));
             if kind == "shadow" || name.to_ascii_lowercase().starts_with("sqlite_") {
                 hidden += 1;
                 continue;
@@ -161,14 +161,15 @@ impl Database {
                 extra += 1;
                 continue;
             }
-            let (kind, detail) = match kind.as_str() {
+            let (kind, detail) = match kind.as_ref() {
                 "view" => (NodeKind::View, "view"),
                 "virtual" => (NodeKind::Table, "virtual"),
                 _ => (NodeKind::Table, ""),
             };
-            self.nodes.push(node(kind, &name, detail, true));
+            let detail = if exact.is_some() { detail } else { "can't be read" };
+            self.nodes.push(node(kind, &name, detail, exact.is_some()));
             self.without_count.push(false);
-            self.names.push(name);
+            self.names.push(exact);
         }
         if extra > 0 {
             self.notices.push(format!("{} more tables are not listed.", text::grouped(extra as u64)));
@@ -202,8 +203,12 @@ impl Database {
         rows.collect::<rusqlite::Result<_>>().map_err(convert)
     }
 
+    fn name(&self, index: usize) -> Result<String, Error> {
+        self.names[index].clone().ok_or_else(|| "The name of this table is not valid text, so it can't be read.".into())
+    }
+
     fn data(&mut self, index: usize, limits: &Limits) -> Result<Table, Error> {
-        let name = self.names[index].clone();
+        let name = self.name(index)?;
         let is_view = self.nodes[index].kind == NodeKind::View;
         let columns = self.columns(&name)?;
         if columns.is_empty() {
@@ -217,24 +222,37 @@ impl Database {
             ..Table::default()
         };
         // The type goes first, so that large values stay in the file.
-        let expressions: Vec<String> = shown
-            .iter()
-            .map(|c| {
-                let c = quote(&c.name);
-                format!(
-                    "typeof({c}), CASE WHEN typeof({c}) = 'blob' THEN length({c}) \
-                     WHEN typeof({c}) = 'text' AND octet_length({c}) > {MAX_TEXT} THEN octet_length({c}) ELSE {c} END"
-                )
-            })
-            .collect();
+        let expressions = |generated: bool| -> String {
+            let parts: Vec<String> = (shown.iter())
+                .map(|c| {
+                    if c.generated && !generated {
+                        return "'unreadable', 0".into();
+                    }
+                    let c = quote(&c.name);
+                    format!(
+                        "typeof({c}), CASE WHEN typeof({c}) = 'blob' THEN length({c}) \
+                         WHEN typeof({c}) = 'text' AND octet_length({c}) > {MAX_TEXT} THEN octet_length({c}) ELSE {c} END"
+                    )
+                })
+                .collect();
+            parts.join(", ")
+        };
         let limit = limits.rows + 1;
         // A view is computed once, inside; its columns are then used several times.
         let source = if is_view { format!("(SELECT * FROM {} LIMIT {limit})", quote(&name)) } else { quote(&name) };
-        let sql = format!("SELECT {} FROM {source} LIMIT {limit}", expressions.join(", "));
+        let sql = |generated| format!("SELECT {} FROM {source} LIMIT {limit}", expressions(generated));
         let mut more = false;
         let mut stopped = None;
         {
-            let mut statement = self.connection.prepare(&sql).map_err(convert)?;
+            let mut statement = match self.connection.prepare(&sql(true)) {
+                // A generated column can need a function of the program that made the file.
+                Err(_) if shown.iter().any(|c| c.generated) => {
+                    let statement = self.connection.prepare(&sql(false)).map_err(convert)?;
+                    table.notices.push("The generated columns can't be computed here.".into());
+                    statement
+                }
+                other => other.map_err(convert)?,
+            };
             let mut rows = statement.query([]).map_err(convert)?;
             loop {
                 match rows.next() {
@@ -257,6 +275,7 @@ impl Database {
                 }
             }
         }
+        let complete = stopped.is_none();
         if let Some(error) = stopped {
             if error == Error::Cancelled || table.cells.is_empty() {
                 return Err(error);
@@ -272,7 +291,7 @@ impl Database {
                 Total::Unknown => format!("number of rows unknown · {size}"),
             };
             table.notices.push(sample_notice(limits.rows, if let Total::Exact(n) = total { Some(n) } else { None }));
-        } else if table.notices.len() == self.notices.len() {
+        } else if complete {
             table.summary = format!("{} · {size}", text::count(table.row_count() as u64, "row", "rows"));
         } else {
             table.summary = size;
@@ -284,7 +303,7 @@ impl Database {
     }
 
     fn structure(&self, index: usize) -> Result<Table, Error> {
-        let columns = self.columns(&self.names[index])?;
+        let columns = self.columns(&self.name(index)?)?;
         let mut table = Table::list(&["Column", "Type", "Key", "Not null", "Default"]);
         for c in &columns {
             let kind = if c.generated { format!("{} (generated)", c.kind) } else { c.kind.clone() };
@@ -378,13 +397,15 @@ fn protect(connection: &mut Connection, control: &Arc<Control>, shorter: &Arc<At
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER, false)?;
+    // SQLite calls the whole database malformed when one view exceeds a limit for
+    // its text, so those limits stay as other programs have them.
     for (limit, value) in [
         (Limit::SQLITE_LIMIT_LENGTH, 64 << 20),
         (Limit::SQLITE_LIMIT_SQL_LENGTH, 4 << 20),
-        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 200),
-        (Limit::SQLITE_LIMIT_COMPOUND_SELECT, 100),
+        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 1000),
+        (Limit::SQLITE_LIMIT_COMPOUND_SELECT, 500),
         (Limit::SQLITE_LIMIT_VDBE_OP, 250_000),
-        (Limit::SQLITE_LIMIT_FUNCTION_ARG, 100),
+        (Limit::SQLITE_LIMIT_FUNCTION_ARG, 1000),
         (Limit::SQLITE_LIMIT_ATTACHED, 0),
         (Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 100),
         (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 10),
@@ -448,6 +469,7 @@ fn quote(name: &str) -> String {
 fn cell(kind: ValueRef<'_>, value: ValueRef<'_>) -> Cell {
     let kind = if let ValueRef::Text(t) = kind { t } else { b"" };
     match (kind, value) {
+        (b"unreadable", _) => Cell::new(CellKind::Bad, "can't be read"),
         (b"blob", ValueRef::Integer(n)) => Cell::blob(n.max(0) as u64),
         (b"text", ValueRef::Integer(n)) => Cell::new(CellKind::Blob, format!("text, {}", text::size(n.max(0) as u64))),
         (_, ValueRef::Null) => Cell::null(),

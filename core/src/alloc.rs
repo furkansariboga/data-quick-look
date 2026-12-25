@@ -14,6 +14,11 @@ struct Limited;
 
 static USED: AtomicUsize = AtomicUsize::new(0);
 
+/// All memory that the Rust code holds now.
+pub fn used() -> usize {
+    USED.load(Ordering::Relaxed)
+}
+
 fn reserve(size: usize) -> bool {
     if USED.fetch_add(size, Ordering::Relaxed).saturating_add(size) <= LIMIT {
         return true;

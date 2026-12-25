@@ -8,18 +8,28 @@ use bytes::Bytes;
 use parquet::basic::{ConvertedType, LogicalType, Repetition, TimeUnit, Type as Physical};
 use parquet::data_type::Decimal;
 use parquet::errors::ParquetError;
-use parquet::file::reader::{ChunkReader, FileReader, Length};
+use parquet::bloom_filter::Sbbf;
+use parquet::column::page::{Page, PageMetadata, PageReader};
+use parquet::file::metadata::RowGroupMetaData;
+use parquet::file::reader::{ChunkReader, FileReader, Length, RowGroupReader};
 use parquet::file::serialized_reader::SerializedFileReader;
-use parquet::record::{reader::RowIter, Field};
-use parquet::schema::types::{Type, TypePtr};
+use parquet::record::reader::{ReaderIter, RowIter, TreeBuilder};
+use parquet::record::Field;
+use parquet::schema::types::{SchemaDescriptor, Type, TypePtr};
 use std::fs::File;
 use std::io::{BufReader, Read};
+use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::Arc;
 
 const MAX_DEPTH: usize = 40;
+/// Bytes that one column unpacks at once, if pages are small enough.
+const AT_ONCE: i64 = 16 << 20;
+/// Of lists, in one page.
+const MAX_ELEMENTS: u32 = 5_000_000;
+const MAX_MEMORY: usize = 1200 << 20;
 const DAMAGED: &str = "The Parquet file is damaged.";
 
 pub struct ParquetFile {
@@ -113,26 +123,16 @@ impl ParquetFile {
             summary: format!("{} · {}", text::count(total, "row", "rows"), text::count(fields.len() as u64, "column", "columns")),
             ..Table::default()
         };
-        let mut usable = vec![true; shown.len()];
-        let mut stopped = self.rows(shown, &usable, limits.rows, &mut table.cells);
-        if stopped.is_some() && table.cells.is_empty() && self.control.check().is_ok() {
-            // One column with an unknown encoding must not hide the others.
-            for i in 0..shown.len() {
-                let mut only = vec![false; shown.len()];
-                only[i] = true;
-                usable[i] = self.rows(shown, &only, 1, &mut Vec::new()).is_none();
-            }
-            if usable.contains(&true) && usable.contains(&false) {
-                let names: Vec<_> = shown.iter().zip(&usable).filter(|(_, ok)| !**ok).map(|(f, _)| text::name(f.name())).collect();
-                table.notices.push(format!("These columns can't be read: {}.", text::clean(&names.join(", "), 200)));
-                stopped = self.rows(shown, &usable, limits.rows, &mut table.cells);
-            }
-        }
-        if let Some(error) = stopped {
+        let mut failed = vec![None; shown.len()];
+        if let Some(error) = self.rows(shown.len(), limits.rows, &mut table.cells, &mut failed) {
             if error == Error::Cancelled || table.cells.is_empty() {
                 return Err(error);
             }
             table.notices.push(stopped_notice(&error));
+        }
+        let names: Vec<_> = shown.iter().zip(&failed).filter(|(_, e)| e.is_some()).map(|(f, _)| text::name(f.name())).collect();
+        if let Some(reason) = failed.iter().flatten().next() {
+            table.notices.push(format!("These columns can't be read completely: {}. {reason}", text::clean(&names.join(", "), 200)));
         }
         let count = table.row_count();
         if (count as u64) < total {
@@ -144,33 +144,63 @@ impl ParquetFile {
         Ok(table.align())
     }
 
-    /// Appends the first rows; returns why it ended early.
-    fn rows(&self, shown: &[TypePtr], usable: &[bool], limit: usize, cells: &mut Vec<Cell>) -> Option<Error> {
-        let wanted: Vec<TypePtr> = shown.iter().zip(usable).filter(|(_, ok)| **ok).map(|(f, _)| f.clone()).collect();
-        let stop = |e: Error| Some(self.control.check().err().unwrap_or(e));
-        let projection = match Type::group_type_builder(self.reader.metadata().file_metadata().schema().name()).with_fields(wanted).build() {
-            Ok(p) => p,
-            Err(_) => return Some(DAMAGED.into()),
-        };
-        let mut rows = match quiet(|| RowIter::from_file(Some(projection), &self.reader)) {
-            Ok(r) => r.with_batch_size(limit.clamp(1, 1024)),
-            Err(e) => return stop(e),
-        };
-        for _ in 0..limit {
-            if let Err(e) = self.control.check() {
-                return Some(e);
+    /// Appends the first rows; returns why it ended early. A column that can't be
+    /// read does not hide the others: `failed` tells why.
+    fn rows(&self, shown: usize, limit: usize, cells: &mut Vec<Cell>, failed: &mut [Option<Error>]) -> Option<Error> {
+        let fields = self.fields();
+        let mut left = limit;
+        for index in 0..self.reader.num_row_groups() {
+            let count = self.reader.metadata().row_group(index).num_rows().max(0) as u64;
+            if left == 0 {
+                break;
             }
-            let row = match quiet(|| rows.next().transpose()) {
-                Ok(Some(row)) => row,
-                Ok(None) => break,
-                Err(e) => return stop(e),
+            if count == 0 {
+                continue;
+            }
+            let group = match quiet(|| self.reader.get_row_group(index)) {
+                Ok(g) => g,
+                Err(e) => return Some(self.control.check().err().unwrap_or(e)),
             };
-            let mut values = row.into_columns().into_iter();
-            for (field, ok) in shown.iter().zip(usable) {
-                cells.push(match if *ok { values.next() } else { None } {
-                    Some((_, value)) => cell(&value, field),
-                    None => Cell::new(CellKind::Bad, "can't be read"),
-                });
+            // One reader for each column. The library finds columns by their names,
+            // which need not be unique.
+            let mut first_leaf = 0;
+            let mut readers = Vec::with_capacity(shown);
+            for (field, failed) in fields[..shown].iter().zip(failed.iter_mut()) {
+                if let Err(e) = self.control.check() {
+                    return Some(e);
+                }
+                let leaves = leaves(field);
+                let reader = match failed {
+                    Some(_) => None,
+                    None => quiet(|| column(group.as_ref(), field, first_leaf..first_leaf + leaves, left)).map_err(|e| *failed = Some(e)).ok(),
+                };
+                readers.push(reader);
+                first_leaf += leaves;
+            }
+            for _ in 0..usize::try_from(count).unwrap_or(usize::MAX).min(left) {
+                let start = cells.len();
+                for ((field, reader), failed) in fields.iter().zip(&mut readers).zip(failed.iter_mut()) {
+                    let value = reader.as_mut().map(|r| quiet(|| r.next().transpose()));
+                    cells.push(match value {
+                        Some(Ok(Some(row))) => match row.get_column_iter().next() {
+                            Some((_, value)) => cell(value, field),
+                            None => Cell::null(),
+                        },
+                        other => {
+                            if let Some(result) = other {
+                                *failed = Some(result.err().unwrap_or_else(|| DAMAGED.into()));
+                                *reader = None;
+                            }
+                            Cell::new(CellKind::Bad, "can't be read")
+                        }
+                    });
+                }
+                let error = self.control.check().err().or_else(|| if failed.contains(&None) { None } else { failed[0].take() });
+                if error.is_some() {
+                    cells.truncate(start);
+                    return error;
+                }
+                left -= 1;
             }
         }
         None
@@ -268,11 +298,87 @@ impl Document for ParquetFile {
     }
 }
 
+/// A reader for one column of a row group, with everything that is inside of it.
+fn column(group: &dyn RowGroupReader, field: &TypePtr, leaves: Range<usize>, rows: usize) -> Result<ReaderIter, ParquetError> {
+    let schema = Type::group_type_builder("schema").with_fields(vec![field.clone()]).build()?;
+    let schema = Arc::new(SchemaDescriptor::new(Arc::new(schema)));
+    let chunks = group.metadata().columns().get(leaves.clone()).ok_or_else(|| ParquetError::General("missing columns".into()))?;
+    let size: i64 = chunks.iter().fold(0, |n, c| n.saturating_add(c.uncompressed_size().max(0)));
+    let meta = RowGroupMetaData::builder(schema.clone()).set_num_rows(group.metadata().num_rows()).set_column_metadata(chunks.to_vec()).build()?;
+    // Long texts are read in small batches.
+    let batch = AT_ONCE / (size / group.metadata().num_rows().max(1)).max(1);
+    let part = Part { group, meta, first: leaves.start };
+    TreeBuilder::new().with_batch_size((batch.clamp(1, 1024) as usize).min(rows)).as_iter(schema, &part)
+}
+
+/// Some columns of a row group, as if there were no others.
+struct Part<'a> {
+    group: &'a dyn RowGroupReader,
+    meta: RowGroupMetaData,
+    first: usize,
+}
+
+impl RowGroupReader for Part<'_> {
+    fn metadata(&self) -> &RowGroupMetaData {
+        &self.meta
+    }
+    fn num_columns(&self) -> usize {
+        self.meta.num_columns()
+    }
+    fn get_column_page_reader(&self, i: usize) -> Result<Box<dyn PageReader>, ParquetError> {
+        let repeated = self.meta.column(i).column_descr().max_rep_level() > 0;
+        Ok(Box::new(Pages { inner: self.group.get_column_page_reader(self.first + i)?, repeated }))
+    }
+    fn get_column_bloom_filter(&self, _: usize) -> Option<&Sbbf> {
+        None
+    }
+    fn get_row_iter(&self, _: Option<Type>) -> Result<RowIter<'_>, ParquetError> {
+        Err(ParquetError::General("not used".into()))
+    }
+}
+
+/// Stops before a small file unpacks to more than there is memory for. The library
+/// makes an object of every element of a list, and holds a whole row.
+struct Pages {
+    inner: Box<dyn PageReader>,
+    repeated: bool,
+}
+
+impl PageReader for Pages {
+    fn get_next_page(&mut self) -> Result<Option<Page>, ParquetError> {
+        let too_large = || Err(ParquetError::External(Box::new(Error::from("A value is too large to show."))));
+        if crate::alloc::used() > MAX_MEMORY {
+            return too_large();
+        }
+        match self.inner.get_next_page()? {
+            Some(page) if self.repeated && page.is_data_page() && page.num_values() > MAX_ELEMENTS => too_large(),
+            page => Ok(page),
+        }
+    }
+    fn peek_next_page(&mut self) -> Result<Option<PageMetadata>, ParquetError> {
+        self.inner.peek_next_page()
+    }
+    fn skip_next_page(&mut self) -> Result<(), ParquetError> {
+        self.inner.skip_next_page()
+    }
+    fn at_record_boundary(&mut self) -> Result<bool, ParquetError> {
+        self.inner.at_record_boundary()
+    }
+}
+
+impl Iterator for Pages {
+    type Item = Result<Page, ParquetError>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.get_next_page().transpose()
+    }
+}
+
 /// The library panics for some damaged files. The rows before that are kept.
 fn quiet<T>(f: impl FnOnce() -> Result<T, ParquetError>) -> Result<T, Error> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(ParquetError::NYI(what))) => Err(Error::Message(format!("This part of Parquet is not supported: {}.", text::clean(&what, 120)))),
+        Ok(Err(ParquetError::External(e))) if e.is::<Error>() => Err(e.downcast_ref::<Error>().cloned().unwrap_or_else(|| DAMAGED.into())),
         Ok(Err(e)) if e.to_string().contains("ncrypt") => Err("This Parquet file is encrypted.".into()),
         _ => Err(DAMAGED.into()),
     }
@@ -303,6 +409,11 @@ fn depth(t: &Type) -> usize {
         }
     }
     deepest
+}
+
+/// The number of stored columns inside of a column.
+fn leaves(t: &Type) -> usize {
+    if t.is_group() { t.get_fields().iter().map(|f| leaves(f)).sum() } else { 1 }
 }
 
 fn physical(t: &Type) -> String {
