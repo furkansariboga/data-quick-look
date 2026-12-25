@@ -204,6 +204,10 @@ def expected():
     check([texts(same_names, r) for r in (0, 1)] == [["1", "a", "[3]"], ["2", "b", "[]"]], f"same-names.parquet: {same_names}")
     huge = tables(dump("huge-list.parquet"))["Data"]
     check(texts(huge, 0) == ["can't be read", "7"] and "too large" in huge["notice"], f"huge-list.parquet: {huge['notice']}")
+    for name, start in ("long-lists.parquet", "[0, 1, 0, "), ("short-lists.parquet", "[0, 1, 0]"):
+        lists = tables(dump(name))["Data"]
+        good = len(lists.get("rows", [])) == 1000 and all(texts(lists, r)[0].startswith(("[0, 1, 0", "[1, 0, 1")) for r in range(1000))
+        check(good and texts(lists, 0)[0].startswith(start) and "can't be read" not in lists["notice"], f"{name}: {lists.get('notice')}")
     packed = tables(dump("packed.h5"))
     for name, want in {
         "int12": [1, -1, 2047, -5], "int12 n-bit": [1, -1, 2047, -5], "uint10 big": [0, 1, 1023], "bfloat16": [1.5, -2.0, 0.0, 2.0**100],

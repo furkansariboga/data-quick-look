@@ -194,6 +194,11 @@ def difficult_parquet():
     # A few hundred bytes that unpack to millions of objects.
     lists = pa.array([np.zeros(30_000_000, "i4")], pa.list_(pa.int32()))
     pq.write_table(pa.table({"list": lists, "n": [7]}), out / "huge-list.parquet", compression="zstd")
+    # Many elements, but no large value: long lists, and very many short ones.
+    for name, rows, length in ("long-lists.parquet", 5_000, 4_000), ("short-lists.parquet", 4_000_000, 3):
+        offsets = pa.array(np.arange(rows + 1, dtype="i4") * length)
+        lists = pa.ListArray.from_arrays(offsets, pa.array(np.arange(rows * length, dtype="i4") % 2))
+        pq.write_table(pa.table({"list": lists}), out / name, compression="zstd", data_page_size=1 << 18)
 
 
 def big_parquet(rows):

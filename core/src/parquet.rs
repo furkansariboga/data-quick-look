@@ -22,13 +22,16 @@ use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const MAX_DEPTH: usize = 40;
 /// Bytes that one column unpacks at once, if pages are small enough.
 const AT_ONCE: i64 = 16 << 20;
-/// Of lists, in one page.
-const MAX_ELEMENTS: u32 = 5_000_000;
+/// Elements of lists that one column reads at once.
+const ELEMENTS_AT_ONCE: i64 = 1_000_000;
+/// Of lists, that are read before the next row is complete.
+const MAX_ELEMENTS: u64 = 5_000_000;
 const MAX_MEMORY: usize = 1200 << 20;
 const DAMAGED: &str = "The Parquet file is damaged.";
 
@@ -170,9 +173,13 @@ impl ParquetFile {
                     return Some(e);
                 }
                 let leaves = leaves(field);
+                let complete = Arc::new(AtomicU64::new(0));
                 let reader = match failed {
                     Some(_) => None,
-                    None => quiet(|| column(group.as_ref(), field, first_leaf..first_leaf + leaves, left)).map_err(|e| *failed = Some(e)).ok(),
+                    None => quiet(|| column(group.as_ref(), field, first_leaf..first_leaf + leaves, left, &self.control, &complete))
+                        .map_err(|e| *failed = Some(e))
+                        .ok()
+                        .map(|r| (r, complete)),
                 };
                 readers.push(reader);
                 first_leaf += leaves;
@@ -180,7 +187,11 @@ impl ParquetFile {
             for _ in 0..usize::try_from(count).unwrap_or(usize::MAX).min(left) {
                 let start = cells.len();
                 for ((field, reader), failed) in fields.iter().zip(&mut readers).zip(failed.iter_mut()) {
-                    let value = reader.as_mut().map(|r| quiet(|| r.next().transpose()));
+                    let value = reader.as_mut().map(|(r, complete)| {
+                        let row = quiet(|| r.next().transpose());
+                        complete.fetch_add(1, Ordering::Relaxed);
+                        row
+                    });
                     cells.push(match value {
                         Some(Ok(Some(row))) => match row.get_column_iter().next() {
                             Some((_, value)) => cell(value, field),
@@ -299,15 +310,25 @@ impl Document for ParquetFile {
 }
 
 /// A reader for one column of a row group, with everything that is inside of it.
-fn column(group: &dyn RowGroupReader, field: &TypePtr, leaves: Range<usize>, rows: usize) -> Result<ReaderIter, ParquetError> {
+/// `complete` counts the rows that it gave.
+fn column(
+    group: &dyn RowGroupReader,
+    field: &TypePtr,
+    leaves: Range<usize>,
+    rows: usize,
+    control: &Arc<Control>,
+    complete: &Arc<AtomicU64>,
+) -> Result<ReaderIter, ParquetError> {
     let schema = Type::group_type_builder("schema").with_fields(vec![field.clone()]).build()?;
     let schema = Arc::new(SchemaDescriptor::new(Arc::new(schema)));
     let chunks = group.metadata().columns().get(leaves.clone()).ok_or_else(|| ParquetError::General("missing columns".into()))?;
     let size: i64 = chunks.iter().fold(0, |n, c| n.saturating_add(c.uncompressed_size().max(0)));
     let meta = RowGroupMetaData::builder(schema.clone()).set_num_rows(group.metadata().num_rows()).set_column_metadata(chunks.to_vec()).build()?;
-    // Long texts are read in small batches.
-    let batch = AT_ONCE / (size / group.metadata().num_rows().max(1)).max(1);
-    let part = Part { group, meta, first: leaves.start };
+    // Long texts and long lists are read in small batches.
+    let count = group.metadata().num_rows().max(1);
+    let elements = chunks.iter().map(|c| c.num_values()).max().unwrap_or(0);
+    let batch = (AT_ONCE / (size / count).max(1)).min(ELEMENTS_AT_ONCE / (elements / count).max(1));
+    let part = Part { group, meta, first: leaves.start, control, complete };
     TreeBuilder::new().with_batch_size((batch.clamp(1, 1024) as usize).min(rows)).as_iter(schema, &part)
 }
 
@@ -316,6 +337,8 @@ struct Part<'a> {
     group: &'a dyn RowGroupReader,
     meta: RowGroupMetaData,
     first: usize,
+    control: &'a Arc<Control>,
+    complete: &'a Arc<AtomicU64>,
 }
 
 impl RowGroupReader for Part<'_> {
@@ -327,7 +350,14 @@ impl RowGroupReader for Part<'_> {
     }
     fn get_column_page_reader(&self, i: usize) -> Result<Box<dyn PageReader>, ParquetError> {
         let repeated = self.meta.column(i).column_descr().max_rep_level() > 0;
-        Ok(Box::new(Pages { inner: self.group.get_column_page_reader(self.first + i)?, repeated }))
+        Ok(Box::new(Pages {
+            inner: self.group.get_column_page_reader(self.first + i)?,
+            repeated,
+            control: self.control.clone(),
+            complete: self.complete.clone(),
+            row: 0,
+            elements: 0,
+        }))
     }
     fn get_column_bloom_filter(&self, _: usize) -> Option<&Sbbf> {
         None
@@ -342,18 +372,32 @@ impl RowGroupReader for Part<'_> {
 struct Pages {
     inner: Box<dyn PageReader>,
     repeated: bool,
+    control: Arc<Control>,
+    complete: Arc<AtomicU64>,
+    /// How many rows were complete, and the elements that were read since then.
+    row: u64,
+    elements: u64,
 }
 
 impl PageReader for Pages {
     fn get_next_page(&mut self) -> Result<Option<Page>, ParquetError> {
         let too_large = || Err(ParquetError::External(Box::new(Error::from("A value is too large to show."))));
+        self.control.check().map_err(|e| ParquetError::External(Box::new(e)))?;
         if crate::alloc::used() > MAX_MEMORY {
             return too_large();
         }
-        match self.inner.get_next_page()? {
-            Some(page) if self.repeated && page.is_data_page() && page.num_values() > MAX_ELEMENTS => too_large(),
-            page => Ok(page),
+        let page = self.inner.get_next_page()?;
+        if let Some(page) = page.as_ref().filter(|p| self.repeated && p.is_data_page()) {
+            let row = self.complete.load(Ordering::Relaxed);
+            if row != self.row {
+                (self.row, self.elements) = (row, 0);
+            }
+            self.elements += u64::from(page.num_values());
+            if self.elements > MAX_ELEMENTS {
+                return too_large();
+            }
         }
+        Ok(page)
     }
     fn peek_next_page(&mut self) -> Result<Option<PageMetadata>, ParquetError> {
         self.inner.peek_next_page()
